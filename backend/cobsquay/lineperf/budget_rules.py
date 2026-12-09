@@ -15,7 +15,10 @@ def budget_for_lane(lane: str) -> float:
     return LANE_BUDGET.get(lane, DEFAULT_BUDGET)
 
 
-def kit_green_allowed(bps: float, budget: float, stable: bool) -> bool:
+def kit_green_allowed(bps: float, budget: float, stable: bool, fill_state: str = "complete") -> bool:
+    # 刀2 线速假稳面：填充半截未补齐时，不得标稳/齐套绿。
+    if fill_state == "half_escape":
+        return False
     if not stable:
         return False
     if bps <= 0:
@@ -23,7 +26,18 @@ def kit_green_allowed(bps: float, budget: float, stable: bool) -> bool:
     return bps <= budget
 
 
-def stability_label(bps: float, budget: float) -> str:
+def stability_ok(bps: float, budget: float, fill_state: str = "complete") -> bool:
+    """稳定与齐套同一判定入口，供填充快照与稳定板共用。"""
+    if fill_state == "half_escape":
+        return False
+    if bps <= 0:
+        return False
+    return bps <= budget
+
+
+def stability_label(bps: float, budget: float, fill_state: str = "complete") -> str:
+    if fill_state == "half_escape":
+        return "填充半截 · 不可标稳"
     if bps <= budget:
         return "稳定"
     over = ((bps - budget) / budget) * 100.0

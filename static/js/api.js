@@ -91,12 +91,32 @@
     },
     lineSample(body) {
       return request("/api/lineperf/sample", { method: "POST", body: body });
-    },
-    cuts() {
+    },    cuts() {
       return request("/api/cuts/");
     },
     cutProbe(id, body) {
       return request("/api/cuts/" + id + "/probe", { method: "POST", body: body || {} });
+    },
+    fillDirection() {
+      return request("/api/hoist/fill/direction");
+    },
+    fillHalf(body) {
+      return request("/api/hoist/fill/half", { method: "POST", body: body || {} });
+    },
+    fillLatest() {
+      return request("/api/hoist/fill/latest");
+    },
+    fillDrafts() {
+      return request("/api/hoist/fill/drafts");
+    },
+    fillSnapshot(feedId) {
+      return request("/api/hoist/fill/snapshot/" + feedId);
+    },
+    fillResume(body) {
+      return request("/api/hoist/fill/resume", { method: "POST", body: body });
+    },
+    fillResolve(body) {
+      return request("/api/hoist/fill/resolve", { method: "POST", body: body });
     },
   };
 })();

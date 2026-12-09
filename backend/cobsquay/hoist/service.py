@@ -103,6 +103,37 @@ class HoistService:
             ).fetchone()
             if not ver:
                 return {"ok": False, "error": "version_unregistered"}
+            # 刀2 甲路径：半截流不得经普通升册绕过补齐，正式册必须零增。
+            snap = conn.execute(
+                "SELECT fill_state, filled_ok FROM fill_snapshots WHERE feed_id = ? ORDER BY id DESC LIMIT 1",
+                (feed_id,),
+            ).fetchone()
+            if snap and snap["fill_state"] == "half_escape":
+                open_ref = conn.execute(
+                    "SELECT id FROM refuse_frames WHERE source = ? AND resolved = 0 ORDER BY id DESC LIMIT 1",
+                    (f"feed:{feed_id}",),
+                ).fetchone()
+                if not open_ref:
+                    conn.execute(
+                        """
+                        INSERT INTO refuse_frames (source, frame_hex, reason_code, reason_text, resolved)
+                        VALUES (?, ?, ?, ?, 0)
+                        """,
+                        (
+                            f"feed:{feed_id}",
+                            feed["stuffed_hex"],
+                            "esc_truncated",
+                            "ESC 半截：游标冻结，禁止升册",
+                        ),
+                    )
+                return {"ok": False, "error": "esc_half_no_advance", "refused": True}
+            # 每个投喂只许升册一次；补齐后一次推进同样受此约束，禁止二次入册。
+            already = conn.execute(
+                "SELECT sequence_no FROM formal_hoist_entries WHERE feed_id = ? ORDER BY id LIMIT 1",
+                (feed_id,),
+            ).fetchone()
+            if already:
+                return {"ok": False, "error": "already_committed", "sequence_no": already["sequence_no"]}
             rt = verify_roundtrip(feed["stuffed_hex"])
             if not rt.get("ok"):
                 conn.execute(
@@ -130,7 +161,7 @@ class HoistService:
                     feed["berth_id"],
                     feed["hoist_label"],
                     seq,
-                    feed["raw_hex"],
+                    rt.get("payload_hex") or feed["raw_hex"],
                     frame_version_id,
                 ),
             )

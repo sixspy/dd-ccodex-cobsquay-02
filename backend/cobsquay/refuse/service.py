@@ -13,7 +13,7 @@ class RefuseService:
         with db.transaction() as conn:
             rows = conn.execute(
                 """
-                SELECT id, source, frame_hex, reason_code, reason_text, created_at
+                SELECT id, source, frame_hex, reason_code, reason_text, resolved, created_at
                 FROM refuse_frames ORDER BY id DESC LIMIT ?
                 """,
                 (limit,),
@@ -21,7 +21,9 @@ class RefuseService:
         out = []
         for r in rows:
             item = dict(r)
-            item["display_status"] = self._display_status(item["reason_code"])
+            item["display_status"] = (
+                "已补齐" if item.get("resolved") else self._display_status(item["reason_code"])
+            )
             out.append(item)
         return out
 

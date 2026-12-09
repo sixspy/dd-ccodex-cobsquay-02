@@ -140,6 +140,11 @@
         feedId: null,
         result: null,
         cuts: [],
+        direction: "draft",
+        halfBerth: 3,
+        halfLabel: "HOIST-B1-02",
+        halfResult: null,
+        drafts: [],
       };
     },
     async mounted() {
@@ -152,6 +157,9 @@
         }
         const c = await this.api.cuts();
         this.cuts = c.items || [];
+        const d = await this.api.fillDirection();
+        this.direction = d.direction;
+        await this.loadDrafts();
       } catch (e) {
         this.$emit("toast", e.message);
       }
@@ -160,6 +168,14 @@
       pickFeed(id) {
         const row = this.feeds.find((x) => x.id === id);
         if (row) this.frameHex = row.stuffed_hex;
+      },
+      async loadDrafts() {
+        try {
+          const d = await this.api.fillDrafts();
+          this.drafts = d.items || [];
+        } catch (e) {
+          /* 无草稿时静默 */
+        }
       },
       async runDecode() {
         try {
@@ -173,6 +189,33 @@
         try {
           const r = await this.api.cutProbe(id, { frame_hex: this.frameHex });
           this.$emit("toast", "刀" + id + " → " + r.status);
+        } catch (e) {
+          this.$emit("toast", e.message);
+        }
+      },
+      async feedHalf() {
+        try {
+          const r = await this.api.fillHalf({
+            berth_id: Number(this.halfBerth),
+            hoist_label: this.halfLabel,
+          });
+          this.halfResult = r;
+          await this.loadDrafts();
+          const state = r.scan ? r.scan.fill_state : "?";
+          this.$emit(
+            "toast",
+            "半截流：" + state + " · 游标 " + (r.scan ? r.scan.cursor_offset : "?") +
+              "/" + (r.scan ? r.scan.expected_total : "?")
+          );
+        } catch (e) {
+          this.$emit("toast", e.message);
+        }
+      },
+      async resumeDraft(row) {
+        try {
+          const r = await this.api.fillResume({ feed_id: row.feed_id });
+          this.$emit("toast", r.ok ? "补齐后一次推进 序" + r.sequence_no : "补齐失败: " + r.error);
+          await this.loadDrafts();
         } catch (e) {
           this.$emit("toast", e.message);
         }
@@ -198,6 +241,50 @@
         <p v-if="result.cobs_error">COBS：{{ result.cobs_error }}</p>
         <p v-if="result.roundtrip">往返载荷 {{ result.roundtrip.payload_hex }}</p>
       </div>
+      <div class="result-card bad" v-if="halfResult">
+        <h3>ESC 半截 · 游标刻度</h3>
+        <p>
+          填充状态：<span class="pill bad">{{ halfResult.scan.fill_state }}</span>
+          · 当班口径 <span class="pill warn">{{ direction === "halt" ? "甲 · 禁推进" : "乙 · 草稿补齐后一次推进" }}</span>
+        </p>
+        <p>游标 <b>{{ halfResult.scan.cursor_offset }}</b> / 帧长 <b>{{ halfResult.scan.expected_total }}</b>
+          · 停在 ESC introducer 处
+          <span class="pill bad" v-if="halfResult.scan.cursor_offset !== halfResult.scan.expected_total">游标未推满</span>
+        </p>
+        <p class="mono small">半截帧 {{ halfResult.frame_hex }}</p>
+        <p v-if="halfResult.draft">未完成草稿：{{ halfResult.draft.caption }}</p>
+        <div v-if="halfResult.fill_snapshot">
+          <p>正式册：<span class="pill bad">{{ halfResult.fill_snapshot.faces.formal.display }}</span>
+            · 线速稳面：<span class="pill bad">{{ halfResult.fill_snapshot.faces.lineperf.display }}</span></p>
+        </div>
+      </div>
+      <div class="inline-form">
+        <select v-model="halfBerth">
+          <option :value="1">B-A1 北岸</option>
+          <option :value="2">B-A2 北岸</option>
+          <option :value="3">B-B1 南岸支线乙一</option>
+          <option :value="4">B-C3 深槽</option>
+        </select>
+        <input v-model="halfLabel" placeholder="吊具标号" />
+        <button class="primary" @click="feedHalf">投喂 QY-ESC-HALF-02 半截流</button>
+      </div>
+      <h3>填充草稿（未完成 / 已补齐）</h3>
+      <table>
+        <thead><tr><th>投喂</th><th>泊位</th><th>状态</th><th>游标</th><th>帧长</th><th>补齐</th></tr></thead>
+        <tbody>
+          <tr v-for="d in drafts" :key="d.id">
+            <td>#{{ d.feed_id }}</td>
+            <td>{{ d.berth_code }}</td>
+            <td><span :class="['pill', d.status === 'resolved' ? 'ok' : 'bad']">{{ d.caption }}</span></td>
+            <td>{{ d.cursor_offset }} / {{ d.expected_total }}</td>
+            <td>{{ d.expected_total }}</td>
+            <td>
+              <button class="ghost" v-if="d.status !== 'resolved'" @click="resumeDraft(d)">补齐并一次推进</button>
+              <span v-else class="pill ok">序 {{ d.resolved_entry_id }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
       <div class="cuts-grid">
         <button v-for="c in cuts" :key="c.cut_id" class="ghost" @click="probeCut(c.cut_id)">
           刀{{ c.cut_id }} {{ c.title }}
@@ -211,7 +298,13 @@
     props: ["api"],
     emits: ["toast"],
     data() {
-      return { items: [], feedId: "", versionId: 1 };
+      return {
+        items: [],
+        feedId: "",
+        versionId: 1,
+        notice: "",
+        halfCount: 0,
+      };
     },
     async mounted() {
       await this.load();
@@ -221,18 +314,38 @@
         try {
           const res = await this.api.formalList();
           this.items = res.items || [];
+          this.halfCount = 0;
         } catch (e) {
           this.$emit("toast", e.message);
         }
       },
       async commit() {
+        this.notice = "";
         try {
           const res = await this.api.formalCommit({
             feed_id: Number(this.feedId),
             frame_version_id: Number(this.versionId),
           });
+          if (!res.ok && res.error === "esc_half_no_advance") {
+            this.notice = "ESC 半截：游标冻结，正式吊次册零增；请到填充帧沙箱补齐草稿后再推进。";
+          }
           this.$emit("toast", res.ok ? "已写入正式册 序" + res.sequence_no : res.error || "失败");
           await this.load();
+        } catch (e) {
+          this.$emit("toast", e.message);
+        }
+      },
+      async inspect(feedId) {
+        try {
+          const r = await this.api.fillSnapshot(feedId);
+          if (!r.ok) {
+            this.notice = "投喂 #" + feedId + " 暂无填充快照";
+            return;
+          }
+          const f = r.snapshot.faces;
+          this.notice =
+            "投喂 #" + feedId + " · 沙箱 " + f.sandbox.fill_display +
+            " · 正式册 " + f.formal.display + " · 线速 " + f.lineperf.display;
         } catch (e) {
           this.$emit("toast", e.message);
         }
@@ -247,7 +360,9 @@
         <label>帧版本<input v-model="versionId" type="number" min="1" /></label>
         <button class="primary" @click="commit">确认升册</button>
         <button class="ghost" @click="load">刷新</button>
+        <button class="ghost" @click="inspect(Number(feedId))">查填充快照</button>
       </div>
+      <p class="muted" v-if="notice">{{ notice }}</p>
       <table>
         <thead><tr><th>序</th><th>泊位</th><th>吊具</th><th>版本</th><th>载荷</th><th>时间</th></tr></thead>
         <tbody>
@@ -324,7 +439,7 @@
     data() {
       return {
         board: { samples: [], aggregate: {} },
-        form: { berth_id: 1, bps: 110000, budget_bps: 128000 },
+        form: { berth_id: 3, bps: 96000, budget_bps: 96000, feed_id: "" },
         berths: [],
       };
     },
@@ -347,12 +462,19 @@
       },
       async sample() {
         try {
-          await this.api.lineSample({
+          const body = {
             berth_id: Number(this.form.berth_id),
             bps: Number(this.form.bps),
             budget_bps: Number(this.form.budget_bps),
-          });
-          this.$emit("toast", "已记录线速采样");
+          };
+          if (this.form.feed_id !== "" && this.form.feed_id !== null) {
+            body.feed_id = Number(this.form.feed_id);
+          }
+          const res = await this.api.lineSample(body);
+          this.$emit(
+            "toast",
+            res.stable ? "已记录线速采样 · 稳定" : "已记录线速采样 · " + (res.fill_state === "half_escape" ? "填充半截不可标稳" : "越阈")
+          );
           await this.refresh();
         } catch (e) {
           this.$emit("toast", e.message);
@@ -374,15 +496,21 @@
         </select>
         <input v-model="form.bps" type="number" placeholder="实测 bps" />
         <input v-model="form.budget_bps" type="number" placeholder="预算 bps" />
+        <input v-model="form.feed_id" placeholder="关联投喂ID（半截必填）" />
         <button class="primary" @click="sample">录入采样</button>
       </div>
       <table>
-        <thead><tr><th>泊位</th><th>实测</th><th>预算</th><th>稳定</th><th>齐套</th><th>时间</th></tr></thead>
+        <thead><tr><th>泊位</th><th>实测</th><th>预算</th><th>填充面</th><th>稳定</th><th>齐套</th><th>时间</th></tr></thead>
         <tbody>
           <tr v-for="s in board.samples" :key="s.id">
             <td>{{ s.berth_code }}</td>
             <td>{{ s.bps }}</td>
             <td>{{ s.budget_bps }}</td>
+            <td>
+              <span :class="['pill', s.fill_state === 'half_escape' ? 'bad' : 'ok']">
+                {{ s.fill_state === 'half_escape' ? '半截未补齐' : '填充完整' }}
+              </span>
+            </td>
             <td>{{ s.stable_label }}</td>
             <td><span :class="['pill', s.kit_green && s.stable ? 'ok' : 'warn']">{{ s.kit_label }}</span></td>
             <td>{{ s.sampled_at }}</td>
